@@ -46,7 +46,7 @@ export type Database = {
       }
       links: {
         Row: {
-          click_count: number | null
+          click_count: number
           created_at: string | null
           id: string
           safety_checked_at: string | null
@@ -57,7 +57,7 @@ export type Database = {
           user_id: string | null
         }
         Insert: {
-          click_count?: number | null
+          click_count?: number
           created_at?: string | null
           id?: string
           safety_checked_at?: string | null
@@ -68,7 +68,7 @@ export type Database = {
           user_id?: string | null
         }
         Update: {
-          click_count?: number | null
+          click_count?: number
           created_at?: string | null
           id?: string
           safety_checked_at?: string | null
