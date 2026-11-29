@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { isReservedSlug } from '@/lib/reservedSlugs';
 import { isOwnUrl, isShortenerUrl } from '@/lib/blockedUrls';
 import { ensureProtocol } from '@/lib/utils';
+import { isIPAddress, isPublicAddress } from '@/lib/publicAddress';
 
 function hasCredentials(url: string): boolean {
   try {
@@ -10,6 +11,26 @@ function hasCredentials(url: string): boolean {
   } catch {
     return false; // not a URL: the check above has reported it
   }
+}
+
+/**
+ * True for a link to the visitor's own device or a private network, like
+ * http://app.localhost, http://192.168.1.1 or http://[::1]: it works for
+ * nobody else, and it could aim visitors' browsers at their own router.
+ * Judged on the host the browser would actually use, so http://0x7f.1/
+ * counts as 127.0.0.1. Names are not looked up, so one that only resolves
+ * to a private address still passes.
+ */
+function isLocalHost(url: string): boolean {
+  let host: string;
+  try {
+    host = new URL(url).hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  } catch {
+    return false; // not a URL: the check above has reported it
+  }
+  // browsers send every *.localhost name to the device itself (RFC 6761)
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  return isIPAddress(host) && !isPublicAddress(host);
 }
 
 /**
@@ -44,6 +65,9 @@ export const CreateLinkFormSchema = z.object({
     // evil.example: the part before the @ is only a user name.
     .refine((url) => !hasCredentials(url), {
       error: 'Links with a user name or password in them are not allowed.',
+    })
+    .refine((url) => !isLocalHost(url), {
+      error: 'Links to local or private network addresses are not allowed.',
     })
     .refine((url) => !isOwnUrl(url), {
       error: 'That is already a reqq.cc link.',

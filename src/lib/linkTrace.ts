@@ -14,6 +14,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import { isOwnUrl } from './blockedUrls';
+import { isIPAddress, isPublicAddress } from './publicAddress';
 import { isReservedSlug } from './reservedSlugs';
 
 export const MAX_REDIRECTS = 10;
@@ -57,63 +58,6 @@ export type TraceOptions = {
 
 // ── Which addresses may be opened ────────────────────────────────────────
 
-// Private, loopback, link-local, carrier NAT, documentation, multicast and
-// reserved ranges.
-const PRIVATE = new net.BlockList();
-for (const [address, prefix] of [
-  ['0.0.0.0', 8],
-  ['10.0.0.0', 8],
-  ['100.64.0.0', 10],
-  ['127.0.0.0', 8],
-  ['169.254.0.0', 16],
-  ['172.16.0.0', 12],
-  ['192.0.0.0', 24],
-  ['192.0.2.0', 24],
-  ['192.168.0.0', 16],
-  ['198.18.0.0', 15],
-  ['198.51.100.0', 24],
-  ['203.0.113.0', 24],
-  ['224.0.0.0', 4],
-  ['240.0.0.0', 4],
-] as const) {
-  PRIVATE.addSubnet(address, prefix, 'ipv4');
-}
-for (const [address, prefix] of [
-  ['::', 128],
-  ['::1', 128],
-  ['64:ff9b::', 96], // NAT64: an IPv4 address in disguise
-  ['2001:db8::', 32],
-  ['fc00::', 7],
-  ['fe80::', 10],
-  ['ff00::', 8],
-] as const) {
-  PRIVATE.addSubnet(address, prefix, 'ipv6');
-}
-
-/** True for an IP address on the public internet. */
-export function isPublicAddress(address: string): boolean {
-  const family = net.isIP(address);
-  if (family === 4) return !PRIVATE.check(address, 'ipv4');
-  if (family !== 6) return false;
-
-  // "::ffff:127.0.0.1" is the IPv4 address 127.0.0.1
-  const mapped = /^::ffff:(.+)$/i.exec(address);
-  if (mapped) {
-    const v4 = net.isIPv4(mapped[1]) ? mapped[1] : hexToIPv4(mapped[1]);
-    return v4 !== null && !PRIVATE.check(v4, 'ipv4');
-  }
-  return !PRIVATE.check(address, 'ipv6');
-}
-
-/** "7f00:1" (the tail of ::ffff:7f00:1) → "127.0.0.1" */
-function hexToIPv4(tail: string): string | null {
-  const parts = tail.split(':');
-  if (parts.length !== 2) return null;
-  const [high, low] = parts.map((part) => parseInt(part, 16));
-  if (!(high >= 0 && high <= 0xffff && low >= 0 && low <= 0xffff)) return null;
-  return [high >> 8, high & 0xff, low >> 8, low & 0xff].join('.');
-}
-
 /**
  * Whether an address may be opened at all, judged by its text: http(s), the
  * usual port, no user name or password, a host name with a dot or a public
@@ -127,7 +71,7 @@ export function isAllowedTarget(url: URL): boolean {
   if (url.href.length > MAX_URL_LENGTH) return false;
 
   const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (net.isIP(host)) return isPublicAddress(host);
+  if (isIPAddress(host)) return isPublicAddress(host);
   return /^(?:[a-z0-9_-]+\.)+[a-z0-9-]+$/i.test(host);
 }
 

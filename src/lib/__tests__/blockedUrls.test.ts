@@ -109,13 +109,36 @@ describe('CreateLinkFormSchema url', () => {
   it('should accept international, IPv6 and underscore hosts', () => {
     for (const input of [
       'https://münchen.de/',
-      'https://[::1]/',
+      'https://[2606:4700:4700::1111]/',
+      'https://93.184.216.34/',
       'https://my_site.example.com/',
       'https://example.com./x',
       'https://example.com/my page',
     ]) {
       expect(url.safeParse(input).success).toBe(true);
     }
+  });
+
+  it.each([
+    'http://127.0.0.1/',
+    'http://10.0.0.1/',
+    'http://192.168.1.1/admin',
+    'http://169.254.169.254/latest/meta-data/', // cloud metadata
+    'http://[::1]/',
+    'http://[fe80::1]/',
+    'http://[::ffff:192.168.0.1]/',
+    'http://0x7f.1/', // 127.0.0.1 written in hex
+    'http://127.0.0.1./',
+    'http://app.localhost/',
+  ])('should refuse the local or private address %s', (input) => {
+    expect(url.safeParse(input).error?.issues[0].message).toBe(
+      'Links to local or private network addresses are not allowed.',
+    );
+  });
+
+  it('should allow names that merely contain "localhost"', () => {
+    expect(url.safeParse('https://localhost.example.com/').success).toBe(true);
+    expect(url.safeParse('https://mylocalhost.com/').success).toBe(true);
   });
 
   it('should refuse URLs longer than 2,048 characters', () => {
