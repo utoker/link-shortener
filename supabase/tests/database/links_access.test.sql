@@ -13,7 +13,7 @@
 
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(36);
+select plan(40);
 
 -- ── Test data ─────────────────────────────────────────────────────────────
 -- Alice and Bob each own a link; one link was made without an account.
@@ -33,6 +33,20 @@ insert into public.links (id, slug, url, user_id, click_count) values
 insert into public.click_events (link_id, referrer_host, country, device)
 values ('10000000-0000-4000-8000-00000000a11c', 'news.example', 'CA', 'phone'),
        ('10000000-0000-4000-8000-000000000b0b', null, 'US', 'computer');
+
+-- ── What the API roles may do at all ──────────────────────────────────────
+-- Row-level security then narrows these to the rows each user owns. No
+-- INSERT or UPDATE (only the server writes links), and no TRUNCATE, which
+-- would ignore RLS.
+
+select table_privs_are('public', 'links', 'anon', array['SELECT', 'DELETE'],
+  'anon may only read and delete links (RLS leaves it nothing to delete)');
+select table_privs_are('public', 'links', 'authenticated', array['SELECT', 'DELETE'],
+  'signed-in users may only read and delete links');
+select table_privs_are('public', 'click_events', 'anon', array['SELECT'],
+  'anon may only read clicks');
+select table_privs_are('public', 'click_events', 'authenticated', array['SELECT'],
+  'signed-in users may only read clicks');
 
 -- ── Anonymous visitors (the public anon key, no login) ────────────────────
 

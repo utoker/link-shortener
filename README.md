@@ -84,7 +84,7 @@ Every short link answer carries a `Server-Timing` header with how long the rate 
 
 ## Performance
 
-Redirect latency is measured, not estimated: `pnpm bench https://reqq.cc/<slug>` times a short link next to `/favicon.ico` (served by the CDN alone) and `/about` (the proxy runs but skips the slug work), each over a new connection and an open one. It sends `HEAD` requests, which are never counted as clicks. Results are in [`bench/`](bench/).
+Redirect latency is measured, not estimated: `pnpm bench https://reqq.cc/<slug>` times a short link next to `/favicon.ico` (served by the CDN alone) and `/about` (the proxy runs but skips the slug work), each over a new connection and an open one. It sends `HEAD` requests, which are never counted as clicks. Results are in [`bench/`](bench/); they use [reqq.cc/bench](https://reqq.cc/bench), a short link to example.com kept for benchmarking.
 
 A short link, before and after the per-region cache and running the rate limit and lookup at the same time (40 runs each, same machine, same link: [`before`](bench/2026-11-29-before.md), [`after`](bench/2026-11-29-after.md)):
 
