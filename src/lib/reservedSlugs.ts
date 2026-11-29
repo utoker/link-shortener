@@ -1,25 +1,16 @@
+import { APP_ROUTES } from './appRoutes';
+
 // Slugs that can't be claimed as custom links: reqq.cc/<slug> would clash with
 // an app route, a Next.js or static file, or a page we may add later.
 // Matched case-insensitively, so "Admin" is reserved too.
 const RESERVED_SLUGS = new Set([
-  // app routes and files
-  '404',
+  // every route in src/app
+  ...APP_ROUTES,
+  // other Next.js paths and files
   '500',
   '_next',
   '_vercel',
-  'api',
-  'auth',
-  'blocked',
   'callback',
-  'protected',
-  'qr-code-generator',
-  'bitly-alternative',
-  'tinyurl-alternative',
-  'rebrandly-alternative',
-  'url-shortener-without-sign-up',
-  'link-click-counter',
-  'utm-builder',
-  'link-checker',
   'reset-password',
   'favicon',
   'icon',
@@ -37,10 +28,7 @@ const RESERVED_SLUGS = new Set([
   'error',
   'not-found',
   // pages and paths a site like this commonly has
-  'about',
-  'terms',
   'tos',
-  'privacy',
   'cookies',
   'legal',
   'contact',
@@ -76,7 +64,6 @@ const RESERVED_SLUGS = new Set([
   'password',
   'forgot-password',
   'link',
-  'links',
   'new',
   'create',
   'edit',

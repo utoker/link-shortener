@@ -3,6 +3,7 @@ import { NextRequest, type NextFetchEvent } from 'next/server';
 import { unstable_doesMiddlewareMatch } from 'next/experimental/testing/server';
 import { config, proxy } from '../proxy';
 import { createSupabaseAdminClient } from '../lib/supabase/admin';
+import { APP_ROUTES } from '../lib/appRoutes';
 
 vi.mock('../lib/rateLimit', () => ({
   redirectRateLimit: {
@@ -254,19 +255,8 @@ describe('Proxy Rate Limiting', () => {
     expect(response.status).toBe(200);
   });
 
-  it.each([
-    '/about',
-    '/terms',
-    '/privacy',
-    '/qr-code-generator',
-    '/bitly-alternative',
-    '/tinyurl-alternative',
-    '/rebrandly-alternative',
-    '/url-shortener-without-sign-up',
-    '/link-click-counter',
-    '/utm-builder',
-    '/link-checker',
-  ])(
+  // APP_ROUTES itself is checked against src/app in appRoutes.test.ts
+  it.each([...APP_ROUTES].map((route) => `/${route}`))(
     'should let the %s page through without a slug lookup',
     async (path) => {
       const { redirectRateLimit } = await import('../lib/rateLimit');
