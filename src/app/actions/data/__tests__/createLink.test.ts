@@ -218,6 +218,21 @@ describe('createLink Action', () => {
     expect(insert).not.toHaveBeenCalled();
   });
 
+  it('should reject a link to a private network address', async () => {
+    const { insert } = await setUp({ data: false, error: null });
+
+    const formData = new FormData();
+    formData.append('url', '192.168.1.1/admin'); // the protocol is added
+
+    const result = await createLink({ success: false }, formData);
+
+    expect(result.success).toBe(false);
+    expect(result.fieldErrors?.url).toEqual([
+      'Links to local or private network addresses are not allowed.',
+    ]);
+    expect(insert).not.toHaveBeenCalled();
+  });
+
   it('should not create a link when the slug lookup fails', async () => {
     const { insert } = await setUp({ data: null, error: { message: 'down' } });
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});

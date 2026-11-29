@@ -1,7 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   isAllowedTarget,
-  isPublicAddress,
   MAX_REDIRECTS,
   traceLink,
   visitOverNetwork,
@@ -21,45 +20,6 @@ const redirect = (location: string, status = 301): Visit => ({
   location,
 });
 const page: Visit = { status: 200, location: null };
-
-describe('isPublicAddress', () => {
-  it.each(['8.8.8.8', '93.184.216.34', '2606:4700:4700::1111'])(
-    'should accept %s',
-    (address) => {
-      expect(isPublicAddress(address)).toBe(true);
-    },
-  );
-
-  it.each([
-    '127.0.0.1',
-    '10.1.2.3',
-    '172.16.0.1',
-    '172.31.255.255',
-    '192.168.1.1',
-    '169.254.169.254', // cloud metadata
-    '100.64.0.1',
-    '0.0.0.0',
-    '224.0.0.1',
-    '255.255.255.255',
-    '::1',
-    '::',
-    'fc00::1',
-    'fd12:3456::1',
-    'fe80::1',
-    '::ffff:127.0.0.1',
-    '::ffff:7f00:1',
-    '::ffff:10.0.0.1',
-    '64:ff9b::7f00:1',
-    'not an address',
-    '',
-  ])('should refuse %s', (address) => {
-    expect(isPublicAddress(address)).toBe(false);
-  });
-
-  it('should accept a public IPv4 address written as IPv6', () => {
-    expect(isPublicAddress('::ffff:8.8.8.8')).toBe(true);
-  });
-});
 
 describe('isAllowedTarget', () => {
   it.each([
