@@ -11,6 +11,7 @@ import { createSupabaseAdminClient } from './lib/supabase/admin';
 import { redirectRateLimit } from './lib/rateLimit';
 import { getClientIP } from './lib/clientIp';
 import { clickDetails, isCountedClick } from './lib/clickDetails';
+import { APP_ROUTES } from './lib/appRoutes';
 
 // Run only for single-segment paths without a dot, i.e. /slug. Slugs are
 // [A-Za-z0-9_-], so this skips "/", files like /manifest.webmanifest and nested routes.
@@ -19,31 +20,16 @@ export const config = {
   matcher: '/:slug([^/.]+)',
 };
 
-const APP_PAGES = new Set([
-  'about',
-  'terms',
-  'privacy',
-  'qr-code-generator',
-  'bitly-alternative',
-  'tinyurl-alternative',
-  'rebrandly-alternative',
-  'url-shortener-without-sign-up',
-  'link-click-counter',
-  'utm-builder',
-  'link-checker',
-  'protected',
-  'auth',
-]);
-
 export async function proxy(req: NextRequest, event: NextFetchEvent) {
   const slug = req.nextUrl.pathname.slice(1); // "/yxzh5x" → "yxzh5x"
 
   // If no slug is present, we assume it's the home page
   if (!slug) return NextResponse.next(); // home page → normal routing
 
-  // App pages share the /slug shape (they are reserved slugs, so no short link
-  // can take them); /protected/* and /auth/* never match, but skip them too.
-  if (APP_PAGES.has(slug.split('/')[0])) return NextResponse.next();
+  // The site's own pages share the /slug shape (they are reserved slugs, so
+  // no short link can take them): no rate limit, no lookup. Nested paths like
+  // /auth/callback never match the matcher, but are skipped here too.
+  if (APP_ROUTES.includes(slug.split('/')[0])) return NextResponse.next();
 
   // Rate limiting for redirects
   const ip = getClientIP(req.headers);
