@@ -13,6 +13,7 @@
     "test": "vitest",
     "test:ui": "vitest --ui",
     "test:run": "vitest run",
+    "test:db": "supabase test db",
     "bench": "node scripts/bench-redirect.mjs"
   },
   "dependencies": {
