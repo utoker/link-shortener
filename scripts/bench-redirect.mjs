@@ -3,7 +3,7 @@
 // next to two pages that skip the slug lookup, so the lookup's share can be
 // told apart from the network's.
 //
-//   node scripts/bench-redirect.mjs https://reqq.cc/<slug> [--runs 40] [--gap 700] [--out file.md]
+//   node scripts/bench-redirect.mjs https://reqq.cc/<slug> [--runs 40] [--gap 700] [--out file.md] [--note "what is deployed"]
 //
 // Targets, asked in turn so they see the same network conditions:
 //   cdn        /favicon.ico   served by Vercel's CDN; the proxy doesn't run
@@ -13,7 +13,9 @@
 // Each target is timed twice per run:
 //   cold   a new connection, as for a visitor's first click: DNS, TCP and
 //          TLS, then the wait for the response headers
-//   warm   over a kept-alive connection: just the request and its answer
+//   warm   over an open HTTP/2 connection, as browsers keep to Vercel: just
+//          the request and its answer. (Over HTTP/1.1 Node can't reuse the
+//          connection after a redirect: Vercel's 302 has no Content-Length.)
 //
 // Requests are HEAD, which the proxy never counts as a click, so nothing is
 // written to the database. The gap keeps redirects well under the limit of
@@ -21,20 +23,22 @@
 
 import https from 'node:https';
 import http from 'node:http';
+import http2 from 'node:http2';
 import fs from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { execSync } from 'node:child_process';
 
 const USAGE =
-  'usage: node scripts/bench-redirect.mjs <short link URL> [--runs 40] [--gap 700] [--out file.md]';
+  'usage: node scripts/bench-redirect.mjs <short link URL> [--runs 40] [--gap 700] [--out file.md] [--note text]';
 
 function parseArgs(argv) {
-  const opts = { runs: 40, gap: 700, out: null, url: null };
+  const opts = { runs: 40, gap: 700, out: null, note: null, url: null };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--runs') opts.runs = Number(argv[++i]);
     else if (arg === '--gap') opts.gap = Number(argv[++i]);
     else if (arg === '--out') opts.out = argv[++i];
+    else if (arg === '--note') opts.note = argv[++i];
     else if (!arg.startsWith('--') && !opts.url) opts.url = arg;
     else throw new Error(`unknown option ${arg}\n${USAGE}`);
   }
@@ -82,6 +86,42 @@ function timedHead(url, agent) {
     });
     req.on('error', reject);
     req.end();
+  });
+}
+
+/** One HEAD request over an open HTTP/2 session. */
+function timedHead2(session, url) {
+  return new Promise((resolve, reject) => {
+    const start = performance.now();
+    const req = session.request(
+      {
+        ':method': 'HEAD',
+        ':path': url.pathname + url.search,
+        'user-agent': 'reqq-bench (scripts/bench-redirect.mjs)',
+      },
+      { endStream: true },
+    );
+    req.setTimeout(15000, () => req.close(http2.constants.NGHTTP2_CANCEL));
+    req.on('response', (headers) => {
+      const ms = performance.now() - start;
+      resolve({
+        status: headers[':status'],
+        headers,
+        ms,
+        reused: true,
+        phases: { dns: null, tcp: null, tls: null },
+      });
+    });
+    req.on('error', reject);
+    req.resume();
+  });
+}
+
+function openSession(origin) {
+  return new Promise((resolve, reject) => {
+    const session = http2.connect(origin);
+    session.once('connect', () => resolve(session));
+    session.once('error', reject);
   });
 }
 
@@ -136,7 +176,8 @@ async function main() {
 
   // check the short link once before timing anything
   const probe = await timedHead(shortLink, false);
-  if (probe.status === 429) throw new Error('rate limited (429): wait a minute');
+  if (probe.status === 429)
+    throw new Error('rate limited (429): wait a minute');
   if (![301, 302, 307, 308].includes(probe.status)) {
     throw new Error(
       `${shortLink.href} answered ${probe.status}, not a redirect: is it a live short link?`,
@@ -146,36 +187,49 @@ async function main() {
   const results = new Map(
     targets.map((t) => [t.name, { cold: [], warm: [], meta: null }]),
   );
-  // one kept-alive connection per target, opened before the timed runs
-  const warmAgents = new Map(
-    targets.map((t) => {
-      const Agent = t.url.protocol === 'https:' ? https.Agent : http.Agent;
-      return [t.name, new Agent({ keepAlive: true, maxSockets: 1 })];
-    }),
-  );
-  for (const t of targets) await timedHead(t.url, warmAgents.get(t.name));
+  // One open connection per target for the warm requests, warmed up before
+  // the timed runs: HTTP/2 for https, a kept-alive HTTP/1.1 one otherwise.
+  const warm = new Map();
+  for (const t of targets) {
+    if (t.url.protocol === 'https:') {
+      const session = await openSession(t.url.origin);
+      warm.set(t.name, {
+        send: () => timedHead2(session, t.url),
+        close: () => session.close(),
+      });
+    } else {
+      const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+      warm.set(t.name, {
+        send: () => timedHead(t.url, agent),
+        close: () => agent.destroy(),
+      });
+    }
+    await warm.get(t.name).send();
+  }
 
-  process.stderr.write(`timing ${opts.runs} runs of ${targets.length} targets `);
+  process.stderr.write(
+    `timing ${opts.runs} runs of ${targets.length} targets `,
+  );
   for (let run = 0; run < opts.runs; run++) {
     for (const t of targets) {
       const result = results.get(t.name);
       const cold = await timedHead(t.url, false);
       await sleep(opts.gap);
-      const warm = await timedHead(t.url, warmAgents.get(t.name));
+      const kept = await warm.get(t.name).send();
       await sleep(opts.gap);
-      for (const sample of [cold, warm]) {
+      for (const sample of [cold, kept]) {
         if (sample.status === 429) {
           throw new Error('rate limited (429): raise --gap or lower --runs');
         }
       }
       result.cold.push(cold);
-      if (warm.reused) result.warm.push(warm);
+      if (kept.reused) result.warm.push(kept);
       result.meta ??= cold.headers;
     }
     process.stderr.write('.');
   }
   process.stderr.write('\n');
-  for (const agent of warmAgents.values()) agent.destroy();
+  for (const connection of warm.values()) connection.close();
 
   // ── report ────────────────────────────────────────────────────────────
   const lines = [];
@@ -190,13 +244,17 @@ async function main() {
   lines.push('');
   lines.push(
     `\`node scripts/bench-redirect.mjs ${shortLink.origin}/<slug> --runs ${opts.runs} --gap ${opts.gap}\`` +
-      ` from commit ${commit}, Node ${process.version}. HEAD requests, ms to the response headers, nearest-rank percentiles.`,
+      ` (script from commit ${commit}), Node ${process.version}. HEAD requests, ms to the response headers, nearest-rank percentiles.`,
   );
   lines.push('');
+  if (opts.note) {
+    lines.push(opts.note);
+    lines.push('');
+  }
   const where = results.get('redirect').meta?.['x-vercel-id'];
   if (where) {
     lines.push(
-      `x-vercel-id \`${String(where).split('::').slice(0, -1).join('::')}::…\` (CDN location :: function region)`,
+      `x-vercel-id \`${String(where).split('::').slice(0, -1).join('::')}::…\` (the Vercel CDN location that answered; a function region follows it when a function answered)`,
     );
     lines.push('');
   }
