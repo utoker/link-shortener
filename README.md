@@ -86,15 +86,19 @@ Every short link answer carries a `Server-Timing` header with how long the rate 
 
 Redirect latency is measured, not estimated: `pnpm bench https://reqq.cc/<slug>` times a short link next to `/favicon.ico` (served by the CDN alone) and `/about` (the proxy runs but skips the slug work), each over a new connection and an open one. It sends `HEAD` requests, which are never counted as clicks. Results are in [`bench/`](bench/).
 
-Before the cache and the parallel calls ([`bench/2026-11-29-before.md`](bench/2026-11-29-before.md), 40 runs):
+A short link, before and after the per-region cache and running the rate limit and lookup at the same time (40 runs each, same machine, same link: [`before`](bench/2026-11-29-before.md), [`after`](bench/2026-11-29-after.md)):
 
-| Target                         | New connection p50 / p95 | Open connection p50 / p95 |
-| ------------------------------ | ------------------------ | ------------------------- |
-| Short link (`/<slug>`)         | 442 / 524 ms             | 302 / 361 ms              |
-| `/about` (proxy, no lookup)    | 198 / 258 ms             | 70 / 123 ms               |
-| `/favicon.ico` (CDN only)      | 178 / 233 ms             | 47 / 68 ms                |
+| Short link (`/<slug>`) | New connection p50 / p95 | Open connection p50 / p95 |
+| ---------------------- | ------------------------ | ------------------------- |
+| Before                 | 442 / 524 ms             | 302 / 361 ms              |
+| After                  | **220 / 299 ms**         | **71 / 91 ms**            |
 
-About 120 ms of a new connection goes to DNS, TCP and TLS before the request is even sent. On an open connection, the slug work (rate limit plus lookup) cost about 230 ms at p50.
+For comparison, after: `/about` (the proxy runs but skips the lookup) took 194 / 307 ms and 70 / 115 ms, and `/favicon.ico` (the CDN alone) 170 / 312 ms and 46 / 64 ms.
+
+- About 115 ms of a new connection goes to DNS, TCP and TLS before the request is even sent, which no server change can remove.
+- The slug work (rate limit plus lookup) used to add about 230 ms at p50. Now a short link answers as fast as `/about`: the proxy's own `Server-Timing` total is 10 ms at p50 and 37 ms at p95.
+- `Server-Timing` also showed where the proxy runs: in `iad1` (Washington, D.C.) for these requests, next to the Upstash database (us-east-1) and across the country from Supabase (us-west-1). That is why the lookup, not the rate limit, was the slow part.
+- These numbers are for a link that is already cached in the region. A link's first visit in a region, or one after its copy expires, still asks Supabase: the first request after the deploy took 260 ms in the proxy (132 ms of it the database). Visitors whose nearest region is on the West Coast are now the far ones from Upstash; that hasn't been measured.
 
 ---
 
