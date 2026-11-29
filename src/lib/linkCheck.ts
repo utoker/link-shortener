@@ -11,6 +11,7 @@ import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { checkUrlsSafety } from '@/lib/safeBrowsing';
 import { sendEmail } from '@/lib/email';
 import { describeThreats } from '@/lib/threatNames';
+import { forgetLink } from '@/lib/linkCache';
 
 const PAGE_SIZE = 1000; // the most rows the API returns at once
 // What one run takes on, to stay inside the cron route's 60 s: about 200
@@ -189,6 +190,8 @@ async function block(
   if (error) throw error;
   if (data.length === 0) return;
 
+  // the proxy may have the link cached as safe to redirect
+  await forgetLink(link.slug);
   summary.blocked.push(link.slug);
   console.warn('link check: blocked', link.slug, link.url, threats);
   if (link.user_id) await emailOwner(db, link, link.user_id, threats, summary);
@@ -214,6 +217,7 @@ async function unblock(
   // the owner changed the URL since it was read, which lifted the block
   if (data.length === 0) return;
 
+  await forgetLink(link.slug); // cached as blocked
   summary.unblocked.push(link.slug);
   console.info('link check: unblocked', link.slug, link.url);
 }

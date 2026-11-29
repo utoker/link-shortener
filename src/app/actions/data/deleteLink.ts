@@ -9,6 +9,7 @@ import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { ActionResult } from '@/lib/types/actions';
 import { linkDeleteRateLimit } from '@/lib/rateLimit';
 import { getClientIP } from '@/lib/clientIp';
+import { forgetLink } from '@/lib/linkCache';
 
 // -----------------------------------------------------------------------------
 // Result type — no per-field errors for this simple action
@@ -53,22 +54,28 @@ export async function deleteLink(
       return { success: false, formError: 'You must be signed in.' };
     }
 
-    const { error, count } = await supabase
+    // RLS lets owners delete only their own links. The deleted rows come
+    // back so their slugs can be dropped from the cache.
+    const { data: deleted, error } = await supabase
       .from('links')
-      .delete({ count: 'exact' })
-      .eq('id', linkId);
+      .delete()
+      .eq('id', linkId)
+      .select('slug');
 
     if (error) {
       console.error('deleteLink error:', error);
       return { success: false, formError: 'Failed to delete the link.' };
     }
 
-    if (count === 0) {
+    if (!deleted || deleted.length === 0) {
       return {
         success: false,
         formError: 'No link found or you lack permission.',
       };
     }
+
+    // Otherwise the proxy could keep redirecting from its cache for a while.
+    await Promise.all(deleted.map(({ slug }) => forgetLink(slug)));
 
     return { success: true };
   } catch (err) {
