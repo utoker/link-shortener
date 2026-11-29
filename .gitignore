@@ -37,3 +37,7 @@ yarn-error.log*
 
 # claude code (local settings, dev server launch config)
 .claude/
+
+# supabase cli (local state)
+supabase/.temp/
+supabase/.branches/
