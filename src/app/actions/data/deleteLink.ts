@@ -54,8 +54,9 @@ export async function deleteLink(
       return { success: false, formError: 'You must be signed in.' };
     }
 
-    // RLS lets owners delete only their own links. The deleted rows come
-    // back so their slugs can be dropped from the cache.
+    // RLS lets owners delete only their own links (the delete_own_links
+    // policy). The deleted rows come back so their slugs can be dropped from
+    // the cache.
     const { data: deleted, error } = await supabase
       .from('links')
       .delete()
