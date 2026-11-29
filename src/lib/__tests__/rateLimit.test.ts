@@ -1,103 +1,160 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-// Both are called with `new`, so the mocks use `function`: Vitest refuses to
-// construct an arrow function.
-vi.mock('@upstash/redis', () => ({
-  Redis: vi.fn().mockImplementation(function () {
-    return {
-      get: vi.fn(),
-      set: vi.fn(),
-      incr: vi.fn(),
-      expire: vi.fn(),
-    };
-  }),
-}));
+// These tests run the real rateLimit.ts, @upstash/ratelimit and
+// @upstash/redis. Only the network is faked: fetch answers like Upstash's
+// REST API would, from counts kept in memory.
 
-const mockSlidingWindow = vi.fn();
-vi.mock('@upstash/ratelimit', () => {
-  const mockRatelimit = vi.fn().mockImplementation(function () {
-    return {
-      limit: vi.fn().mockResolvedValue({
-        success: true,
-        remaining: 10,
-        reset: Date.now() + 60000,
-      }),
-    };
-  });
-  
-  Object.assign(mockRatelimit, { slidingWindow: mockSlidingWindow });
-  
-  return {
-    Ratelimit: mockRatelimit,
+type Command = (string | number)[];
+
+/**
+ * Upstash's REST API, in memory. It answers the sliding-window script that
+ * @upstash/ratelimit sends (EVALSHA) the way that script does in Redis:
+ * requests in this window plus a share of the last one, refused at the limit.
+ */
+function fakeUpstash() {
+  const counts = new Map<string, number>();
+  const answer = (command: Command): unknown => {
+    if (String(command[0]).toLowerCase() !== 'evalsha') return 'OK';
+    const keyCount = Number(command[2]);
+    const [currentKey, previousKey] = command
+      .slice(3, 3 + keyCount)
+      .map(String);
+    const [tokens, now, window, incrementBy] = command
+      .slice(3 + keyCount)
+      .map(Number);
+
+    const current = counts.get(currentKey) ?? 0;
+    const previous = Math.floor(
+      (1 - (now % window) / window) * (counts.get(previousKey) ?? 0),
+    );
+    if (incrementBy > 0 && current + previous >= tokens) return [-1, tokens];
+    counts.set(currentKey, current + incrementBy);
+    return [tokens - (current + incrementBy + previous), tokens];
   };
-});
 
-describe('Rate Limiter Utilities', () => {
+  return vi.fn(async (url: string | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body));
+    // analytics batches its writes through /pipeline
+    const result = String(url).endsWith('/pipeline')
+      ? (body as Command[]).map((command) => ({ result: answer(command) }))
+      : { result: answer(body as Command) };
+    return Response.json(result);
+  });
+}
+
+// a fresh module each time, so no counts or cached blocks carry over
+const load = async () => {
+  vi.resetModules();
+  return import('../rateLimit');
+};
+
+const IP = '203.0.113.7';
+
+describe('rate limits', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.stubGlobal('fetch', fakeUpstash());
+    // all in one window, so a minute boundary can't reset the counts mid-test
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-30T12:00:30Z'));
   });
 
-  describe('Rate Limiter Instances', () => {
-    it('should have different rate limiters for different use cases', async () => {
-      const { redirectRateLimit, linkCreationRateLimit, authRateLimit } = await import('../rateLimit');
-      expect(redirectRateLimit).toBeDefined();
-      expect(linkCreationRateLimit).toBeDefined();
-      expect(authRateLimit).toBeDefined();
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('should refuse the 11th new link in a minute from one address', async () => {
+    const { linkCreationRateLimit } = await load();
+
+    for (let i = 0; i < 10; i++) {
+      expect((await linkCreationRateLimit.limit(IP)).success).toBe(true);
+    }
+    const eleventh = await linkCreationRateLimit.limit(IP);
+    expect(eleventh.success).toBe(false);
+    expect(eleventh.remaining).toBe(0);
+
+    // someone else is unaffected
+    expect((await linkCreationRateLimit.limit('198.51.100.1')).success).toBe(
+      true,
+    );
+
+    // and two minutes on, the window has moved past all ten
+    vi.setSystemTime(new Date('2026-11-30T12:02:30Z'));
+    expect((await linkCreationRateLimit.limit(IP)).success).toBe(true);
+  });
+
+  it('should count each kind of request separately', async () => {
+    // They once shared one counter per address, so opening 10 short links
+    // in a minute blocked creating a link, and 5 blocked signing in.
+    const { redirectRateLimit, linkCreationRateLimit, authRateLimit } =
+      await load();
+
+    for (let i = 0; i < 10; i++) await redirectRateLimit.limit(IP);
+
+    expect((await linkCreationRateLimit.limit(IP)).success).toBe(true);
+    for (let i = 0; i < 5; i++) {
+      expect((await authRateLimit.limit(IP)).success).toBe(true);
+    }
+    expect((await authRateLimit.limit(IP)).success).toBe(false);
+    // the redirect limit still has room for 90 more (100 a minute)
+    for (let i = 0; i < 90; i++) {
+      expect((await redirectRateLimit.limit(IP)).success).toBe(true);
+    }
+    expect((await redirectRateLimit.limit(IP)).success).toBe(false);
+  });
+
+  it("should give a redirect one second, other checks five, when Upstash doesn't answer", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise<Response>(() => {})),
+    );
+    const { redirectRateLimit, linkCreationRateLimit } = await load();
+
+    const done: string[] = [];
+    const redirect = redirectRateLimit.limit(IP).then((result) => {
+      done.push('redirect');
+      return result;
+    });
+    const create = linkCreationRateLimit.limit(IP).then((result) => {
+      done.push('create');
+      return result;
     });
 
-    it('should give every limiter its own counter', async () => {
-      vi.resetModules();
-      await import('../rateLimit');
-      const { Ratelimit } = await import('@upstash/ratelimit');
+    await vi.advanceTimersByTimeAsync(999);
+    expect(done).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toEqual(['redirect']);
+    // let through: a visitor is waiting for their redirect
+    expect(await redirect).toMatchObject({ success: true, reason: 'timeout' });
 
-      const prefixes = vi
-        .mocked(Ratelimit)
-        .mock.calls.map(([config]) => config.prefix);
-      expect(prefixes).toEqual([
-        'ratelimit:redirect',
-        'ratelimit:link-create',
-        'ratelimit:link-edit',
-        'ratelimit:link-delete',
-        'ratelimit:slug-check',
-        'ratelimit:link-checker',
-        'ratelimit:auth',
-      ]);
-    });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(done).toEqual(['redirect', 'create']);
+    expect(await create).toMatchObject({ success: true, reason: 'timeout' });
+  });
 
-    it('should give a redirect only a second before letting it through', async () => {
-      vi.resetModules();
-      await import('../rateLimit');
-      const { Ratelimit } = await import('@upstash/ratelimit');
+  it('should let requests through when Upstash fails', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json(
+          { error: 'ERR max requests limit exceeded' },
+          { status: 400 },
+        ),
+      ),
+    );
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { redirectRateLimit } = await load();
 
-      const [redirect, ...others] = vi
-        .mocked(Ratelimit)
-        .mock.calls.map(([config]) => config.timeout);
-      expect(redirect).toBe(1000);
-      expect(others).toEqual(Array(6).fill(undefined)); // 5 s
-    });
+    const result = await redirectRateLimit.limit(IP);
 
-    it('should let requests through when Upstash fails', async () => {
-      vi.resetModules();
-      const { redirectRateLimit } = await import('../rateLimit');
-      const { Ratelimit } = await import('@upstash/ratelimit');
-      const upstash = vi.mocked(Ratelimit).mock.results[0].value;
-      upstash.limit.mockRejectedValueOnce(new Error('ERR max requests limit exceeded'));
-      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      const result = await redirectRateLimit.limit('192.168.1.1');
-
-      expect(result.success).toBe(true);
-      expect(error).toHaveBeenCalledWith(
-        'rate limit redirect failed, letting it through:',
-        expect.any(Error),
-      );
-      error.mockRestore();
-    });
-
-    it('should allow requests within limits', async () => {
-      const { redirectRateLimit } = await import('../rateLimit');
-      const result = await redirectRateLimit.limit('192.168.1.1');
-      expect(result.success).toBe(true);
-    });
+    expect(result.success).toBe(true);
+    expect(error).toHaveBeenCalledWith(
+      'rate limit redirect failed, letting it through:',
+      expect.objectContaining({
+        message: expect.stringContaining('max requests limit exceeded'),
+      }),
+    );
+    error.mockRestore();
   });
 });
