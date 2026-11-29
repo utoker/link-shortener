@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest",
     "test:ui": "vitest --ui",
-    "test:run": "vitest run"
+    "test:run": "vitest run",
+    "bench": "node scripts/bench-redirect.mjs"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.14",
