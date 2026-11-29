@@ -3,12 +3,14 @@ import { runLinkCheck, blockedLinkEmail, defang } from '../linkCheck';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { checkUrlsSafety, type SafetyVerdict } from '@/lib/safeBrowsing';
 import { sendEmail } from '@/lib/email';
+import { forgetLink } from '@/lib/linkCache';
 
 vi.mock('@/lib/supabase/admin', () => ({
   createSupabaseAdminClient: vi.fn(),
 }));
 vi.mock('@/lib/safeBrowsing', () => ({ checkUrlsSafety: vi.fn() }));
 vi.mock('@/lib/email', () => ({ sendEmail: vi.fn() }));
+vi.mock('@/lib/linkCache', () => ({ forgetLink: vi.fn() }));
 
 type Row = {
   id: string;
@@ -185,6 +187,9 @@ describe('runLinkCheck', () => {
     expect(email.subject).toBe('Your link reqq.cc/slug-1 has been blocked');
     expect(email.text).toContain('bad[.]example/login');
     expect(email.text).not.toContain('https://bad.example');
+    // the proxy must stop redirecting from its cache
+    expect(forgetLink).toHaveBeenCalledWith('slug-1');
+    expect(forgetLink).toHaveBeenCalledTimes(1);
   });
 
   it('should block a link without an account without emailing anyone', async () => {
@@ -219,6 +224,7 @@ describe('runLinkCheck', () => {
       },
     ]);
     expect(sendEmail).not.toHaveBeenCalled();
+    expect(forgetLink).not.toHaveBeenCalled(); // cached as blocked already
   });
 
   it('should lift the block once Google reports the URL clean', async () => {
@@ -240,6 +246,7 @@ describe('runLinkCheck', () => {
         filters: { id: '1', url: 'https://cleaned.example/' },
       },
     ]);
+    expect(forgetLink).toHaveBeenCalledWith('slug-1');
   });
 
   it('should leave links Google could not answer for as they were', async () => {

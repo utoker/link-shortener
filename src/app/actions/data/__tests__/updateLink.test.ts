@@ -5,6 +5,7 @@ import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { checkUrlSafety } from '@/lib/safeBrowsing';
 import { headers } from 'next/headers';
+import { forgetLink } from '@/lib/linkCache';
 
 vi.mock('@/lib/rateLimit', () => ({
   linkEditRateLimit: { limit: vi.fn() },
@@ -26,6 +27,8 @@ vi.mock('@/lib/safeBrowsing', async (importOriginal) => ({
 vi.mock('next/headers', () => ({
   headers: vi.fn(),
 }));
+
+vi.mock('@/lib/linkCache', () => ({ forgetLink: vi.fn() }));
 
 const OLD_URL = 'https://example.com/old';
 
@@ -90,6 +93,8 @@ describe('updateLink Action', () => {
 
     expect(result).toEqual({ success: true });
     expect(checkUrlSafety).toHaveBeenCalledWith('https://example.com/new');
+    // the proxy's cached copy of the old destination is dropped
+    expect(forgetLink).toHaveBeenCalledWith('abc123');
     // a block from the weekly link check was about the old destination
     expect(update).toHaveBeenCalledWith(
       {
@@ -167,6 +172,7 @@ describe('updateLink Action', () => {
 
     expect(result.formError).toBe('No link found or you lack permission.');
     expect(update).not.toHaveBeenCalled();
+    expect(forgetLink).not.toHaveBeenCalled();
   });
 
   it('should refuse a URL that Google Safe Browsing reports as unsafe', async () => {

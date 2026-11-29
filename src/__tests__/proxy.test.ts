@@ -4,6 +4,7 @@ import { unstable_doesMiddlewareMatch } from 'next/experimental/testing/server';
 import { config, proxy } from '../proxy';
 import { createSupabaseAdminClient } from '../lib/supabase/admin';
 import { APP_ROUTES } from '../lib/appRoutes';
+import { cacheLink, getCachedLink } from '../lib/linkCache';
 
 vi.mock('../lib/rateLimit', () => ({
   redirectRateLimit: {
@@ -19,8 +20,18 @@ vi.mock('../lib/supabase/admin', () => ({
   createSupabaseAdminClient: vi.fn(),
 }));
 
+// nothing cached unless a test says so
+vi.mock('../lib/linkCache', () => ({
+  getCachedLink: vi.fn().mockResolvedValue(null),
+  cacheLink: vi.fn().mockResolvedValue(undefined),
+}));
+
 // Stand-in for the event whose waitUntil keeps the click count running.
 const fakeEvent = () => ({ waitUntil: vi.fn() }) as unknown as NextFetchEvent;
+
+// Waits for the work the proxy left running after its response.
+const settle = (event: NextFetchEvent) =>
+  Promise.all(vi.mocked(event.waitUntil).mock.calls.map(([work]) => work));
 
 const IPHONE =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
@@ -72,6 +83,7 @@ async function mockRedirect(
 describe('Proxy Rate Limiting', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(getCachedLink).mockResolvedValue(null);
   });
 
   it('should allow requests when rate limit is not exceeded', async () => {
@@ -89,8 +101,8 @@ describe('Proxy Rate Limiting', () => {
     expect(response.headers.get('location')).toBe('https://example.com/');
 
     // the click is recorded after the redirect, kept alive by waitUntil
-    expect(event.waitUntil).toHaveBeenCalledTimes(1);
-    await vi.mocked(event.waitUntil).mock.calls[0][0];
+    expect(event.waitUntil).toHaveBeenCalled();
+    await settle(event);
     expect(adminRpc).toHaveBeenCalledWith('record_click', {
       p_slug: 'test-slug',
       p_referrer_host: 'linkedin.com',
@@ -107,7 +119,7 @@ describe('Proxy Rate Limiting', () => {
       new NextRequest(`${TEST_URL}?qr`, { headers: { 'user-agent': IPHONE } }),
       event,
     );
-    await vi.mocked(event.waitUntil).mock.calls[0][0];
+    await settle(event);
 
     expect(response.headers.get('location')).toBe('https://example.com/');
     expect(adminRpc).toHaveBeenCalledWith('record_click', {
@@ -123,7 +135,7 @@ describe('Proxy Rate Limiting', () => {
 
     const event = fakeEvent();
     await proxy(click(), event);
-    await vi.mocked(event.waitUntil).mock.calls[0][0];
+    await settle(event);
 
     expect(adminRpc).toHaveBeenCalledWith('record_click', {
       p_slug: 'test-slug',
@@ -145,7 +157,7 @@ describe('Proxy Rate Limiting', () => {
 
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe('https://example.com/');
-    expect(event.waitUntil).not.toHaveBeenCalled();
+    await settle(event);
     expect(createSupabaseAdminClient).not.toHaveBeenCalled();
   });
 
@@ -155,7 +167,7 @@ describe('Proxy Rate Limiting', () => {
 
     const event = fakeEvent();
     const response = await proxy(click(), event);
-    await vi.mocked(event.waitUntil).mock.calls[0][0];
+    await settle(event);
 
     expect(response.status).toBe(302);
     expect(error).toHaveBeenCalledWith('record_click failed:', {
@@ -176,7 +188,7 @@ describe('Proxy Rate Limiting', () => {
       'http://localhost:3000/blocked',
     );
     // not a click: nobody went to the destination
-    expect(event.waitUntil).not.toHaveBeenCalled();
+    await settle(event);
     expect(createSupabaseAdminClient).not.toHaveBeenCalled();
   });
 
@@ -220,6 +232,151 @@ describe('Proxy Rate Limiting', () => {
     expect(await response.text()).toMatch(/try again/);
     expect(event.waitUntil).not.toHaveBeenCalled();
     error.mockRestore();
+  });
+
+  it('should redirect from the cache without asking Supabase', async () => {
+    const { rpc, adminRpc } = await mockRedirect();
+    vi.mocked(getCachedLink).mockResolvedValue({
+      url: 'https://cached.example/',
+      blocked: false,
+    });
+
+    const event = fakeEvent();
+    const response = await proxy(click(), event);
+    await settle(event);
+
+    expect(getCachedLink).toHaveBeenCalledWith('test-slug');
+    expect(rpc).not.toHaveBeenCalled();
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('https://cached.example/');
+    // still a click
+    expect(adminRpc).toHaveBeenCalledWith(
+      'record_click',
+      expect.objectContaining({ p_slug: 'test-slug' }),
+    );
+    expect(cacheLink).not.toHaveBeenCalled();
+  });
+
+  it('should cache a link it had to look up, after responding', async () => {
+    await mockRedirect();
+
+    const event = fakeEvent();
+    await proxy(click(), event);
+
+    expect(cacheLink).toHaveBeenCalledWith('test-slug', {
+      url: 'https://example.com',
+      blocked: false,
+    });
+    expect(event.waitUntil).toHaveBeenCalledWith(
+      vi.mocked(cacheLink).mock.results[0].value,
+    );
+  });
+
+  it('should not cache a slug that does not exist', async () => {
+    const { rpc } = await mockRedirect();
+    rpc.mockResolvedValue({ data: [], error: null });
+
+    const event = fakeEvent();
+    const response = await proxy(click(), event);
+
+    expect(response.headers.get('x-middleware-rewrite')).toBe(
+      'http://localhost:3000/404',
+    );
+    expect(cacheLink).not.toHaveBeenCalled();
+  });
+
+  it('should show the warning page for a blocked link from the cache', async () => {
+    const { rpc } = await mockRedirect();
+    vi.mocked(getCachedLink).mockResolvedValue({
+      url: 'https://bad.example/',
+      blocked: true,
+    });
+
+    const event = fakeEvent();
+    const response = await proxy(click(), event);
+    await settle(event);
+
+    expect(rpc).not.toHaveBeenCalled();
+    expect(response.headers.get('x-middleware-rewrite')).toBe(
+      'http://localhost:3000/blocked',
+    );
+    expect(createSupabaseAdminClient).not.toHaveBeenCalled();
+  });
+
+  it('should refuse a request over the limit even when the link is cached', async () => {
+    const { redirectRateLimit } = await import('../lib/rateLimit');
+    vi.mocked(redirectRateLimit.limit).mockResolvedValue({
+      success: false,
+      limit: 100,
+      remaining: 0,
+      reset: Date.now() + 30000,
+      pending: Promise.resolve(),
+    });
+    vi.mocked(getCachedLink).mockResolvedValue({
+      url: 'https://cached.example/',
+      blocked: false,
+    });
+
+    const event = fakeEvent();
+    const response = await proxy(click(), event);
+    await settle(event);
+
+    expect(response.status).toBe(429);
+    expect(response.headers.get('location')).toBeNull();
+    expect(createSupabaseAdminClient).not.toHaveBeenCalled();
+  });
+
+  it('should look the link up while the rate limit is still being checked', async () => {
+    const { rpc } = await mockRedirect();
+    const { redirectRateLimit } = await import('../lib/rateLimit');
+    let allow!: () => void;
+    vi.mocked(redirectRateLimit.limit).mockReturnValue(
+      new Promise((resolve) => {
+        allow = () =>
+          resolve({
+            success: true,
+            limit: 100,
+            remaining: 99,
+            reset: Date.now() + 60000,
+            pending: Promise.resolve(),
+          });
+      }),
+    );
+
+    const answer = proxy(click(), fakeEvent());
+    await vi.waitFor(() => expect(rpc).toHaveBeenCalled());
+
+    allow();
+    expect((await answer).status).toBe(302);
+  });
+
+  it('should ask to try again when the lookup throws', async () => {
+    const { rpc } = await mockRedirect();
+    rpc.mockRejectedValue(new TypeError('fetch failed'));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await proxy(click(), fakeEvent());
+
+    expect(response.status).toBe(503);
+    expect(error).toHaveBeenCalledWith(
+      'slug lookup failed:',
+      expect.any(TypeError),
+    );
+    error.mockRestore();
+  });
+
+  it('should say how long each step took in Server-Timing', async () => {
+    await mockRedirect();
+    vi.stubEnv('VERCEL_REGION', 'iad1');
+
+    const response = await proxy(click(), fakeEvent());
+    const timing = response.headers.get('server-timing') ?? '';
+
+    for (const step of ['rl', 'cache', 'db', 'total']) {
+      expect(timing).toMatch(new RegExp(`(^|, )${step};dur=\\d+\\.\\d(,|$)`));
+    }
+    expect(timing).toMatch(/region;desc=iad1$/);
+    vi.unstubAllEnvs();
   });
 
   it('should return 429 when rate limit is exceeded', async () => {

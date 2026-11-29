@@ -13,6 +13,7 @@ import { linkEditRateLimit } from '@/lib/rateLimit';
 import { getClientIP } from '@/lib/clientIp';
 import { checkUrlSafety, UNSAFE_URL_MESSAGE } from '@/lib/safeBrowsing';
 import { ensureProtocol } from '@/lib/utils';
+import { forgetLink } from '@/lib/linkCache';
 
 // -----------------------------------------------------------------------------
 // Result type
@@ -112,6 +113,9 @@ export async function updateLink(
       return { success: false, formError: 'Failed to update the link.' };
     }
     if (count === 0) return { success: false, formError: NOT_FOUND };
+
+    // The proxy may have the old destination cached.
+    await forgetLink(link.slug);
 
     // A record of what the link pointed to before, in case it's reported.
     console.info('updateLink:', link.slug, link.url, '->', url);
